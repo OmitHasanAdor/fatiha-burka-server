@@ -24,17 +24,6 @@ const client = new MongoClient(uri, {
   },
 });
 
-// Optional simple admin guard (set ADMIN_SECRET in .env)
-function requireAdmin(req, res, next) {
-  const secret = process.env.ADMIN_SECRET;
-  if (!secret) return next(); // no secret configured → open (dev)
-  const key = req.headers["x-admin-secret"];
-  if (key !== secret) {
-    return res.status(401).json({ message: "Unauthorized" });
-  }
-  next();
-}
-
 const run = async () => {
   try {
     await client.connect();
@@ -43,19 +32,19 @@ const run = async () => {
     const productsCollection = db.collection("products");
     const ordersCollection = db.collection("orders");
 
-    // Indexes (safe to run every start)
+    // Safe indexes only (no text index — apiStrict blocks it)
     await productsCollection.createIndex({ slug: 1 }, { unique: true });
-    await productsCollection.createIndex({ isActive: 1, isFeatured: 1 });
-    await productsCollection.createIndex({ name: "text", description: "text", fabric: "text" });
+    await productsCollection.createIndex({ isActive: 1 });
+    await productsCollection.createIndex({ isFeatured: 1 });
+    await productsCollection.createIndex({ createdAt: -1 });
     await ordersCollection.createIndex({ createdAt: -1 });
+    await ordersCollection.createIndex({ orderId: 1 }, { unique: true });
     await ordersCollection.createIndex({ "customer.phone": 1 });
 
     // ─────────────────────────────────────────
     // PRODUCTS — public
     // ─────────────────────────────────────────
 
-    // GET /products
-    // Query: category, subcategory, featured, new, bestseller, search, sort, limit, page
     app.get("/products", async (req, res) => {
       try {
         const {
@@ -90,8 +79,10 @@ const run = async () => {
         }
 
         let sortOpt = { createdAt: -1 };
-        if (sort === "price-asc") sortOpt = { "pricing.discountPrice": 1, "pricing.regularPrice": 1 };
-        if (sort === "price-desc") sortOpt = { "pricing.discountPrice": -1, "pricing.regularPrice": -1 };
+        if (sort === "price-asc")
+          sortOpt = { "pricing.discountPrice": 1, "pricing.regularPrice": 1 };
+        if (sort === "price-desc")
+          sortOpt = { "pricing.discountPrice": -1, "pricing.regularPrice": -1 };
         if (sort === "name") sortOpt = { name: 1 };
         if (sort === "oldest") sortOpt = { createdAt: 1 };
 
@@ -100,7 +91,12 @@ const run = async () => {
         const skip = (pg - 1) * lim;
 
         const [items, total] = await Promise.all([
-          productsCollection.find(filter).sort(sortOpt).skip(skip).limit(lim).toArray(),
+          productsCollection
+            .find(filter)
+            .sort(sortOpt)
+            .skip(skip)
+            .limit(lim)
+            .toArray(),
           productsCollection.countDocuments(filter),
         ]);
 
@@ -117,14 +113,14 @@ const run = async () => {
       }
     });
 
-    // GET /products/:slug
     app.get("/products/:slug", async (req, res) => {
       try {
         const product = await productsCollection.findOne({
           slug: req.params.slug,
           isActive: { $ne: false },
         });
-        if (!product) return res.status(404).json({ message: "Product not found" });
+        if (!product)
+          return res.status(404).json({ message: "Product not found" });
         res.json(product);
       } catch (err) {
         console.error("GET /products/:slug", err);
@@ -133,15 +129,16 @@ const run = async () => {
     });
 
     // ─────────────────────────────────────────
-    // PRODUCTS — admin
+    // PRODUCTS — admin (open for now, JWT later)
     // ─────────────────────────────────────────
 
-    // POST /products
-    app.post("/products", requireAdmin, async (req, res) => {
+    app.post("/products", async (req, res) => {
       try {
         const body = req.body || {};
         if (!body.name || !body.slug) {
-          return res.status(400).json({ message: "name and slug are required" });
+          return res
+            .status(400)
+            .json({ message: "name and slug are required" });
         }
 
         const existing = await productsCollection.findOne({ slug: body.slug });
@@ -168,8 +165,7 @@ const run = async () => {
       }
     });
 
-    // PATCH /products/:id
-    app.patch("/products/:id", requireAdmin, async (req, res) => {
+    app.patch("/products/:id", async (req, res) => {
       try {
         const { id } = req.params;
         if (!ObjectId.isValid(id)) {
@@ -185,7 +181,8 @@ const run = async () => {
           { returnDocument: "after" }
         );
 
-        if (!result) return res.status(404).json({ message: "Product not found" });
+        if (!result)
+          return res.status(404).json({ message: "Product not found" });
         res.json(result);
       } catch (err) {
         console.error("PATCH /products/:id", err);
@@ -193,8 +190,7 @@ const run = async () => {
       }
     });
 
-    // DELETE /products/:id  (soft delete → isActive: false)
-    app.delete("/products/:id", requireAdmin, async (req, res) => {
+    app.delete("/products/:id", async (req, res) => {
       try {
         const { id } = req.params;
         if (!ObjectId.isValid(id)) {
@@ -207,7 +203,8 @@ const run = async () => {
           { returnDocument: "after" }
         );
 
-        if (!result) return res.status(404).json({ message: "Product not found" });
+        if (!result)
+          return res.status(404).json({ message: "Product not found" });
         res.json({ message: "Product deactivated", product: result });
       } catch (err) {
         console.error("DELETE /products/:id", err);
@@ -219,7 +216,6 @@ const run = async () => {
     // ORDERS
     // ─────────────────────────────────────────
 
-    // POST /orders  (checkout — public)
     app.post("/orders", async (req, res) => {
       try {
         const {
@@ -233,7 +229,9 @@ const run = async () => {
         } = req.body || {};
 
         if (!customer?.name || !customer?.phone || !customer?.address) {
-          return res.status(400).json({ message: "Customer name, phone and address required" });
+          return res.status(400).json({
+            message: "Customer name, phone and address required",
+          });
         }
         if (!Array.isArray(items) || items.length === 0) {
           return res.status(400).json({ message: "Cart items required" });
@@ -273,7 +271,7 @@ const run = async () => {
           })),
           subtotal: Number(subtotal) || 0,
           total: Number(total) || 0,
-          status: "pending", // pending → confirmed → shipped → delivered | cancelled
+          status: "pending",
           createdAt: new Date(),
           updatedAt: new Date(),
         };
@@ -292,22 +290,29 @@ const run = async () => {
       }
     });
 
-    // GET /orders  (admin list)
-    // Query: status, phone, page, limit
-    app.get("/orders", requireAdmin, async (req, res) => {
+    app.get("/orders", async (req, res) => {
       try {
         const { status, phone, limit = "50", page = "1" } = req.query;
         const filter = {};
 
         if (status) filter.status = String(status).toLowerCase();
-        if (phone) filter["customer.phone"] = { $regex: String(phone), $options: "i" };
+        if (phone)
+          filter["customer.phone"] = {
+            $regex: String(phone),
+            $options: "i",
+          };
 
         const lim = Math.min(parseInt(limit, 10) || 50, 200);
         const pg = Math.max(parseInt(page, 10) || 1, 1);
         const skip = (pg - 1) * lim;
 
         const [items, total] = await Promise.all([
-          ordersCollection.find(filter).sort({ createdAt: -1 }).skip(skip).limit(lim).toArray(),
+          ordersCollection
+            .find(filter)
+            .sort({ createdAt: -1 })
+            .skip(skip)
+            .limit(lim)
+            .toArray(),
           ordersCollection.countDocuments(filter),
         ]);
 
@@ -324,20 +329,22 @@ const run = async () => {
       }
     });
 
-    // GET /orders/:orderId  (public track by orderId string, or admin by _id)
     app.get("/orders/:orderId", async (req, res) => {
       try {
         const { orderId } = req.params;
         let order = null;
 
         if (ObjectId.isValid(orderId) && orderId.length === 24) {
-          order = await ordersCollection.findOne({ _id: new ObjectId(orderId) });
+          order = await ordersCollection.findOne({
+            _id: new ObjectId(orderId),
+          });
         }
         if (!order) {
           order = await ordersCollection.findOne({ orderId });
         }
 
-        if (!order) return res.status(404).json({ message: "Order not found" });
+        if (!order)
+          return res.status(404).json({ message: "Order not found" });
         res.json(order);
       } catch (err) {
         console.error("GET /orders/:orderId", err);
@@ -345,12 +352,17 @@ const run = async () => {
       }
     });
 
-    // PATCH /orders/:id/status  (admin)
-    app.patch("/orders/:id/status", requireAdmin, async (req, res) => {
+    app.patch("/orders/:id/status", async (req, res) => {
       try {
         const { id } = req.params;
         const { status } = req.body || {};
-        const allowed = ["pending", "confirmed", "shipped", "delivered", "cancelled"];
+        const allowed = [
+          "pending",
+          "confirmed",
+          "shipped",
+          "delivered",
+          "cancelled",
+        ];
 
         if (!status || !allowed.includes(String(status).toLowerCase())) {
           return res.status(400).json({
@@ -358,9 +370,10 @@ const run = async () => {
           });
         }
 
-        const filter = ObjectId.isValid(id) && id.length === 24
-          ? { _id: new ObjectId(id) }
-          : { orderId: id };
+        const filter =
+          ObjectId.isValid(id) && id.length === 24
+            ? { _id: new ObjectId(id) }
+            : { orderId: id };
 
         const result = await ordersCollection.findOneAndUpdate(
           filter,
@@ -373,7 +386,8 @@ const run = async () => {
           { returnDocument: "after" }
         );
 
-        if (!result) return res.status(404).json({ message: "Order not found" });
+        if (!result)
+          return res.status(404).json({ message: "Order not found" });
         res.json(result);
       } catch (err) {
         console.error("PATCH /orders/:id/status", err);
@@ -382,11 +396,12 @@ const run = async () => {
     });
 
     // ─────────────────────────────────────────
-    // STATS (admin dashboard)
+    // ADMIN STATS
     // ─────────────────────────────────────────
-    app.get("/admin/stats", requireAdmin, async (req, res) => {
+
+    app.get("/admin/stats", async (req, res) => {
       try {
-        const [productCount, orderCount, pendingOrders, lowStockHint] =
+        const [productCount, orderCount, pendingOrders, products] =
           await Promise.all([
             productsCollection.countDocuments({ isActive: { $ne: false } }),
             ordersCollection.countDocuments({}),
@@ -398,7 +413,7 @@ const run = async () => {
               .toArray(),
           ]);
 
-        const lowStock = lowStockHint.filter((p) => {
+        const lowStock = products.filter((p) => {
           const stocks = (p.colors || []).map((c) => Number(c.stock) || 0);
           const total = stocks.reduce((a, b) => a + b, 0);
           return total > 0 && total <= 5;
