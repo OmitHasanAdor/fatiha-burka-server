@@ -113,6 +113,26 @@ const run = async () => {
       }
     });
 
+    // GET /products/id/:id
+app.get("/products/id/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ message: "Invalid id" });
+    }
+    const product = await productsCollection.findOne({
+      _id: new ObjectId(id),
+    });
+    if (!product) {
+      return res.status(404).json({ message: "Product not found" });
+    }
+    res.json(product);
+  } catch (err) {
+    console.error("GET /products/id/:id", err);
+    res.status(500).json({ message: "Failed to fetch product" });
+  }
+});
+
     app.get("/products/:slug", async (req, res) => {
       try {
         const product = await productsCollection.findOne({
