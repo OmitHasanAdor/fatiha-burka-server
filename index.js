@@ -225,118 +225,102 @@ app.patch("/products/:id", async (req, res) => {
     // ORDERS
     // ─────────────────────────────────────────
 
-    app.post("/orders", async (req, res) => {
-      try {
-        const {
-          customer,
-          deliveryArea,
-          deliveryFee,
-          paymentMethod,
-          items,
-          subtotal,
-          total,
-        } = req.body || {};
+app.post("/orders", async (req, res) => {
+  try {
+    const {
+      customer, // { name, phone, email?, address }
+      items,
+      deliveryArea, // "dhaka" | "outside"
+      subtotal,
+      deliveryCharge,
+      total,
+      paymentMethod = "cod",
+    } = req.body;
 
-        if (!customer?.name || !customer?.phone || !customer?.address) {
-          return res.status(400).json({
-            message: "Customer name, phone and address required",
-          });
-        }
-        if (!Array.isArray(items) || items.length === 0) {
-          return res.status(400).json({ message: "Cart items required" });
-        }
+    if (!customer?.name || !customer?.phone || !customer?.address) {
+      return res.status(400).json({ message: "Customer name, phone and address required" });
+    }
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ message: "Cart is empty" });
+    }
 
-        const area = deliveryArea === "outside" ? "outside" : "dhaka";
-        const fee =
-          typeof deliveryFee === "number"
-            ? deliveryFee
-            : area === "dhaka"
-              ? 80
-              : 150;
+    const orderId = `FBH-${Date.now().toString(36).toUpperCase()}`;
 
-        const orderId = `FBH-${Date.now().toString(36).toUpperCase()}`;
+    const doc = {
+      orderId,
+      customer: {
+        name: String(customer.name).trim(),
+        phone: String(customer.phone).trim(),
+        email: customer.email
+          ? String(customer.email).trim().toLowerCase()
+          : "",
+        address: String(customer.address).trim(),
+      },
+      items,
+      deliveryArea: deliveryArea === "outside" ? "outside" : "dhaka",
+      subtotal: Number(subtotal) || 0,
+      deliveryCharge: Number(deliveryCharge) || 0,
+      total: Number(total) || 0,
+      paymentMethod,
+      status: "pending",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
 
-        const doc = {
-          orderId,
-          customer: {
-            name: String(customer.name).trim(),
-            phone: String(customer.phone).trim(),
-            address: String(customer.address).trim(),
-            note: customer.note ? String(customer.note).trim() : "",
-          },
-          deliveryArea: area,
-          deliveryFee: fee,
-          paymentMethod: paymentMethod || "COD",
-          items: items.map((it) => ({
-            slug: it.slug,
-            name: it.name,
-            productCode: it.productCode || "",
-            color: it.color || "",
-            colorName: it.colorName || "",
-            length: it.length || "",
-            qty: Number(it.qty) || 1,
-            unitPrice: Number(it.unitPrice) || 0,
-            image: it.image || "",
-          })),
-          subtotal: Number(subtotal) || 0,
-          total: Number(total) || 0,
-          status: "pending",
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        };
+    const result = await ordersCollection.insertOne(doc);
+    res.status(201).json({ ...doc, _id: result.insertedId });
+  } catch (err) {
+    console.error("POST /orders", err);
+    res.status(500).json({ message: "Failed to create order" });
+  }
+});
 
-        const result = await ordersCollection.insertOne(doc);
+app.get("/orders", async (req, res) => {
+  try {
+    const {
+      status,
+      email,
+      limit = "50",
+      page = "1",
+    } = req.query;
 
-        res.status(201).json({
-          message: "Order placed",
-          orderId: doc.orderId,
-          _id: result.insertedId,
-          order: { ...doc, _id: result.insertedId },
-        });
-      } catch (err) {
-        console.error("POST /orders", err);
-        res.status(500).json({ message: "Failed to place order" });
-      }
+    const filter = {};
+
+    if (status) {
+      filter.status = String(status).toLowerCase();
+    }
+
+    // Buyer dashboard: match orders by customer email
+    if (email && String(email).trim()) {
+      filter["customer.email"] = String(email).trim().toLowerCase();
+    }
+
+    const lim = Math.min(parseInt(limit, 10) || 50, 100);
+    const pg = Math.max(parseInt(page, 10) || 1, 1);
+    const skip = (pg - 1) * lim;
+
+    const [orders, total] = await Promise.all([
+      ordersCollection
+        .find(filter)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(lim)
+        .toArray(),
+      ordersCollection.countDocuments(filter),
+    ]);
+
+    res.json({
+      orders,
+      total,
+      page: pg,
+      limit: lim,
+      pages: Math.ceil(total / lim) || 1,
     });
-
-    app.get("/orders", async (req, res) => {
-      try {
-        const { status, phone, limit = "50", page = "1" } = req.query;
-        const filter = {};
-
-        if (status) filter.status = String(status).toLowerCase();
-        if (phone)
-          filter["customer.phone"] = {
-            $regex: String(phone),
-            $options: "i",
-          };
-
-        const lim = Math.min(parseInt(limit, 10) || 50, 200);
-        const pg = Math.max(parseInt(page, 10) || 1, 1);
-        const skip = (pg - 1) * lim;
-
-        const [items, total] = await Promise.all([
-          ordersCollection
-            .find(filter)
-            .sort({ createdAt: -1 })
-            .skip(skip)
-            .limit(lim)
-            .toArray(),
-          ordersCollection.countDocuments(filter),
-        ]);
-
-        res.json({
-          orders: items,
-          total,
-          page: pg,
-          limit: lim,
-          pages: Math.ceil(total / lim) || 1,
-        });
-      } catch (err) {
-        console.error("GET /orders", err);
-        res.status(500).json({ message: "Failed to fetch orders" });
-      }
-    });
+  } catch (err) {
+    console.error("GET /orders", err);
+    res.status(500).json({ message: "Failed to fetch orders" });
+  }
+});
 
     app.get("/orders/:orderId", async (req, res) => {
       try {
