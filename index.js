@@ -8,11 +8,27 @@ const { MongoClient, ServerApiVersion, ObjectId } = require("mongodb");
 const app = express();
 const port = process.env.PORT || 5000;
 
+const allowedOrigins = [
+  'https://fatiha-burka-house.vercel.app',
+  'http://localhost:3000'
+];
+
 app.use(
   cors({
-    origin: process.env.CLIENT_URL || "*",
+    origin: function (origin, callback) {
+      // Postman বা সার্ভার-টু-সার্ভার রিকোয়েস্টে origin undefined থাকে, তাই !origin অ্যালাউ করা হয়েছে
+      if (!origin || allowedOrigins.includes(origin)) {
+        callback(null, true);
+      } else {
+        callback(new Error('Not allowed by CORS'));
+      }
+    },
+    credentials: true, // কুকি বা অথেনটিকেশন হেডার পাঠানোর জন্য
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   })
 );
+
+
 app.use(express.json());
 
 const uri = process.env.MONGO_DB_URI;
