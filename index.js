@@ -152,63 +152,52 @@ app.get("/products/id/:id", async (req, res) => {
     // PRODUCTS — admin (open for now, JWT later)
     // ─────────────────────────────────────────
 
-    app.post("/products", async (req, res) => {
-      try {
-        const body = req.body || {};
-        if (!body.name || !body.slug) {
-          return res
-            .status(400)
-            .json({ message: "name and slug are required" });
-        }
+  // CREATE
+// CREATE
+app.post("/products", async (req, res) => {
+  try {
+    const doc = {
+      ...req.body,
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const result = await productsCollection.insertOne(doc);
+    res.status(201).json({ ...doc, _id: result.insertedId });
+  } catch (err) {
+    console.error("POST /products", err);
+    res.status(500).json({ message: "Failed to create product" });
+  }
+});
 
-        const existing = await productsCollection.findOne({ slug: body.slug });
-        if (existing) {
-          return res.status(409).json({ message: "Slug already exists" });
-        }
+// UPDATE (PATCH)
+app.patch("/products/:id", async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ message: "Invalid id" });
+    }
 
-        const now = new Date();
-        const doc = {
-          ...body,
-          isActive: body.isActive !== false,
-          isFeatured: !!body.isFeatured,
-          isNewArrival: !!body.isNewArrival,
-          isBestSeller: !!body.isBestSeller,
-          createdAt: now,
-          updatedAt: now,
-        };
+    const { _id, ...rest } = req.body;
+    const update = { ...rest, updatedAt: new Date() };
 
-        const result = await productsCollection.insertOne(doc);
-        res.status(201).json({ ...doc, _id: result.insertedId });
-      } catch (err) {
-        console.error("POST /products", err);
-        res.status(500).json({ message: "Failed to create product" });
-      }
-    });
+    const result = await productsCollection.findOneAndUpdate(
+      { _id: new ObjectId(id) },
+      { $set: update },
+      { returnDocument: "after" }
+    );
 
-    app.patch("/products/:id", async (req, res) => {
-      try {
-        const { id } = req.params;
-        if (!ObjectId.isValid(id)) {
-          return res.status(400).json({ message: "Invalid id" });
-        }
+    // driver version onujayi result document different shape hote pare
+    const product = result?.value ?? result;
+    if (!product) {
+      return res.status(404).json({ message: "Product not found" });
+    }
 
-        const updates = { ...req.body, updatedAt: new Date() };
-        delete updates._id;
-
-        const result = await productsCollection.findOneAndUpdate(
-          { _id: new ObjectId(id) },
-          { $set: updates },
-          { returnDocument: "after" }
-        );
-
-        if (!result)
-          return res.status(404).json({ message: "Product not found" });
-        res.json(result);
-      } catch (err) {
-        console.error("PATCH /products/:id", err);
-        res.status(500).json({ message: "Failed to update product" });
-      }
-    });
+    res.json(product);
+  } catch (err) {
+    console.error("PATCH /products/:id", err);
+    res.status(500).json({ message: "Failed to update product" });
+  }
+});
 
     app.delete("/products/:id", async (req, res) => {
       try {
